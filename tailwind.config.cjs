@@ -1,1 +1,1 @@
-module.exports={content:['./client/index.html','./client/src/**/*.{ts,tsx}'],darkMode:'class',theme:{extend:{}},plugins:[]};
+module.exports={content:['./client/index.html','./client/src/**/*.{ts,tsx}'],darkMode:'class',theme:{extend:{fontFamily:{sans:['"Geist Variable"','ui-sans-serif','system-ui','sans-serif'],mono:['"Geist Mono Variable"','ui-monospace','monospace']}}},plugins:[]};

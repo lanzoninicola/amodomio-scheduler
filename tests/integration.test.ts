@@ -47,6 +47,7 @@ test('API e scheduler com SQLite persistente e endpoint local', {timeout:90000},
     await start();
     await t.test('autenticação, cookie, proteção de rotas e CSRF',async()=>{
       assert.equal((await request('/jobs')).res.status,401);
+      assert.equal((await request('/jobs/missing/headers/reveal','POST')).res.status,401);
       assert.equal((await login('incorrect')).res.status,401);
       const result=await login();assert.equal(result.res.status,200);assert.match(result.res.headers.get('set-cookie')!,/HttpOnly/);assert.match(result.res.headers.get('set-cookie')!,/SameSite=Strict/);
       assert.equal((await request('/jobs','POST',config(),{Origin:'https://evil.example'})).res.status,403);
@@ -57,6 +58,12 @@ test('API e scheduler com SQLite persistente e endpoint local', {timeout:90000},
     const job=await create('/ok?access_token=url-secret',{headers:[{key:'Authorization',value:'Bearer header-secret'}],query:[{key:'key',value:'query-secret'}]});
     await t.test('mascaramento, edição, duplicação e criptografia persistida',async()=>{
       const list=(await request('/jobs')).data;assert.ok(!JSON.stringify(list).includes('header-secret'));assert.ok(!JSON.stringify(list).includes('url-secret'));assert.ok(!JSON.stringify(list).includes('query-secret'));
+      assert.equal((await request('/jobs/'+job.id+'/headers/reveal','POST',undefined,{Origin:'https://evil.example'})).res.status,403);
+      const revealed=await request('/jobs/'+job.id+'/headers/reveal','POST');
+      assert.equal(revealed.res.status,200);
+      assert.equal(revealed.data.headers[0].value,'Bearer header-secret');
+      assert.equal(revealed.res.headers.get('cache-control'),'no-store');
+      assert.equal(revealed.data.url,undefined);
       const edited=await request('/jobs/'+job.id,'PUT',{...job,name:'Edited'});assert.equal(edited.res.status,200);
       const stored=await db.job.findUniqueOrThrow({where:{id:job.id}});assert.ok(!stored.config.includes('header-secret'));assert.equal(unseal<any>(stored.config,key).headers[0].value,'Bearer header-secret');
       assert.equal((await request('/jobs/'+job.id+'/duplicate','POST')).res.status,201);
@@ -72,7 +79,7 @@ test('API e scheduler com SQLite persistente e endpoint local', {timeout:90000},
       assert.equal((await request('/jobs','POST',config('/ok',{enabled:true,schedule:{type:'once',at:'2020-01-01T00:00:00Z'}}))).res.status,400);
     });
     await t.test('retry registra falha HTTP e sucesso',async()=>{
-      count=0;const retry=await create('/retry',{retries:1,retryDelaySeconds:1});await request('/jobs/'+retry.id+'/run','POST');const rows=await completed(retry.id,'success');assert.equal(rows.length,2);assert.equal(rows[0].attempt,2);assert.equal(rows[1].status,'http_error');
+      count=0;const retry=await create('/retry',{retries:1,retryDelaySeconds:1});await request('/jobs/'+retry.id+'/run','POST');const rows=await completed(retry.id,'success');assert.equal(rows.length,2);assert.equal(rows[0].attempt,2);assert.equal(rows[1].status,'http_error');const latest=(await request('/jobs')).data.find((x:any)=>x.id===retry.id).executions[0];assert.equal(latest.id,rows[0].id);assert.equal((await request('/history/'+rows[1].id)).data.httpStatus,503);
     });
     await t.test('timeout e bloqueio de concorrência',async()=>{
       const slow=await create('/slow',{timeoutSeconds:1});await request('/jobs/'+slow.id+'/run','POST');assert.equal((await request('/jobs/'+slow.id+'/run','POST')).res.status,409);await completed(slow.id,'timeout');

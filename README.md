@@ -29,6 +29,28 @@ O build compila frontend e backend com Vite/esbuild, sem executar typecheck. O c
 
 Para servir o build localmente, ajuste `PUBLIC_ORIGIN=http://localhost:7433` no `.env`. O frontend compilado é servido pelo Express. Não exponha o servidor Vite publicamente.
 
+## Acesso sem senha pelo WhatsApp
+
+O login com usuário e senha continua disponível. Para habilitar a segunda opção, configure no **servidor do Scheduler**:
+
+```dotenv
+AMODOMIO_WHATSAPP_URL=https://www.amodomio.com.br/api/messages/text
+AMODOMIO_API_KEY=
+SCHEDULER_AUTH_WHATSAPP_PHONE=
+```
+
+Preencha `AMODOMIO_API_KEY` com a chave autorizada da API do Amodomio (o mesmo valor usado lá como `VITE_REST_API_SECRET_KEY`), sem prefixo `VITE_` no Scheduler. Preencha `SCHEDULER_AUTH_WHATSAPP_PHONE` somente com o número previamente verificado/autorizado, incluindo DDI e DDD, apenas dígitos. Não há número padrão: sem chave ou sem número, a opção fica desativada. A configuração é lida ao iniciar o processo; reinicie após alterá-la.
+
+O backend faz `POST` com `x-api-key` e JSON `{ "phone": "...", "message": "Seu código de acesso ao Scheduler é: ..." }`. O número vem exclusivamente da configuração; o navegador não escolhe destinatário nem recebe a chave, o código, o telefone completo ou a URL de rastreio na resposta HTTP. O Scheduler não seleciona o provedor de WhatsApp: usa a API do Amodomio, que mantém essa escolha nas próprias configurações.
+
+HTTP 202 significa **solicitação aceita**, sem confirmação de entrega. Quando o Amodomio fornece `trackingId` e `statusUrl`, o backend mantém o rastreio em memória e consulta a URL com o mesmo `x-api-key`. A URL deve pertencer à mesma origem configurada; redirecionamentos não são seguidos. A interface consulta a cada 10 segundos enquanto o código está válido. Somente estados explícitos `delivered`/`read` confirmam entrega; `sent` ainda não confirma. Estados desconhecidos ou falhas de consulta deixam a entrega sem confirmação e não impedem o uso de um código recebido. A interpretação do rastreio usa o campo JSON `status`; outros formatos permanecem sem confirmação.
+
+O código tem seis dígitos, expira em cinco minutos, aceita no máximo cinco tentativas e só pode ser usado uma vez, no mesmo navegador que o solicitou (cookie HttpOnly/SameSite=Strict). Existe um único código ativo para o administrador configurado; reenviar invalida o anterior. Há intervalo global de 60 segundos entre solicitações, inclusive após falha do provedor, além dos limites por IP: cinco solicitações e quinze verificações por quinze minutos. O rastreio tem cache de cinco segundos e limite de vinte consultas por minuto por IP. Os limites por IP dependem da configuração correta de `TRUST_PROXY`.
+
+Códigos são mantidos somente como hashes em memória, vinculados a um token aleatório; reiniciar a única réplica invalida códigos pendentes e reinicia os limites em memória. A troca de senha revoga sessões e o código pendente. O login por código cria a mesma sessão persistente de sete dias usada pelo login com senha. Nenhuma tabela ou formato de criptografia é alterado. Falhas do provedor retornam mensagens genéricas, sem registrar corpo, chave, telefone ou código nos logs. Use HTTPS na origem pública para proteger os cookies.
+
+Os testes usam somente SQLite temporário e uma API HTTP local simulada. A entrega real depende da configuração e da validação com o número autorizado.
+
 ## Docker e Dokploy
 
 ```bash
@@ -65,8 +87,8 @@ Depois da validação no ambiente de destino, habilite Autodeploy com Watch Path
 - Reinicialização descarta horários perdidos e marca tentativas em andamento como interrompidas. Tarefas únicas são pausadas quando disparadas ou quando a data foi perdida; não são executadas retroativamente. Ativar uma tarefa única exige uma data futura.
 - Retry em memória, histórico por tentativa e bloqueio de sobreposição por tarefa. Execução manual funciona em tarefas pausadas. Pausar impede novos agendamentos, sem cancelar uma tentativa já iniciada. Retry pendente não é retomado após reinício. Não há garantia de execução exatamente uma vez em caso de crash: prefira endpoints idempotentes.
 - Configuração HTTP e respostas são criptografadas com AES-256-GCM, preservando o formato e a chave existentes. Senhas usam scrypt e sessões persistentes armazenam somente o hash do token aleatório. Trocar senha revoga todas as sessões.
-- Listagens e edições retornam valores protegidos como `••••••••`. Manter esse marcador preserva o valor; digitar outro substitui. Duplicação ocorre no servidor para preservar credenciais sem expô-las. Parâmetros protegidos de URL precisam ser informados novamente se o destino mudar.
-- O histórico resumido não inclui body. A resposta é carregada sob demanda em `/api/history/:id`, com mascaramento de valores conhecidos da requisição e campos sensíveis comuns. Respostas novas são mascaradas antes da criptografia e limitadas a 16 KiB. Esse filtro não identifica todos os possíveis segredos em texto arbitrário; mantenha o acesso administrativo restrito.
+- O editor oferece Mostrar/Ocultar valores. Headers salvos são revelados somente sob demanda por sessão autenticada em `POST /api/jobs/:id/headers/reveal`, com validação de Origin e sem cache. Listagens e edições retornam valores protegidos como `••••••••`. Manter esse marcador preserva o valor; digitar outro substitui. Duplicação ocorre no servidor para preservar credenciais sem expô-las. Parâmetros protegidos de URL precisam ser informados novamente se o destino mudar.
+- A última execução com falha oferece o botão Detalhes do erro diretamente na lista de tarefas, com status, HTTP, duração e resposta. O histórico resumido não inclui body. A resposta é carregada sob demanda em `/api/history/:id`, com mascaramento de valores conhecidos da requisição e campos sensíveis comuns. Respostas novas são mascaradas antes da criptografia e limitadas a 16 KiB. Esse filtro não identifica todos os possíveis segredos em texto arbitrário; mantenha o acesso administrativo restrito.
 - API administrativa exige sessão. Mutações exigem `Origin` exatamente igual a `PUBLIC_ORIGIN` (sem barra final). Login tem rate limiting; não há execução de shell ou scripts. Respostas e configurações não são registradas nos logs.
 - SSRF: somente HTTP(S), sem credenciais na URL, endereços públicos por padrão, DNS validado e conexão fixada ao IP validado. `ALLOW_PRIVATE_HOSTS` aceita apenas hosts internos exatos separados por vírgula. Metadados cloud e endereços reservados permanecem bloqueados mesmo com allowlist. Redirecionamentos são revalidados e restritos à mesma origem.
 - Retenção, fuso padrão e allowlist são configurados por ambiente; veja `.env.example`.

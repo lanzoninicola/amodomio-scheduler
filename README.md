@@ -104,3 +104,13 @@ O Docker Compose foi validado estaticamente com o arquivo de exemplo. O build/sm
 ## Escopo preservado
 
 Continuam fora deste MVP: importação/exportação, teste HTTP pré-cadastro, múltiplos horários, edição visual reversível de cron, filtros avançados, headers de resposta e ajustes de retenção pela UI. Não foram implementados recursos adicionais nesta revisão.
+
+## Alertas de falha por WhatsApp
+
+Em **Configurações → Alertas de falha por WhatsApp**, informe um número autorizado com DDI e DDD (somente dígitos), ative os avisos e clique em **Salvar alertas**. O número é independente daquele usado no login por WhatsApp. A chave `AMODOMIO_API_KEY` e a URL `AMODOMIO_WHATSAPP_URL` continuam somente no servidor; a interface indica quando falta a chave.
+
+O Scheduler solicita um aviso por execução manual ou agendada que termina com erro HTTP, timeout ou falha de conexão após esgotar as retentativas. Sucesso, inclusive após retry, execuções ignoradas e interrupções não enviam avisos. A mensagem contém identificadores da tarefa/execução, resultado, número de tentativas e código HTTP quando disponível; consulte nome e detalhes no histórico. Não inclui URL, headers, body ou resposta HTTP. Falhar ao enviar o aviso não altera o resultado do job; um erro genérico é registrado sem dados do provedor.
+
+As configurações ficam criptografadas com a `ENCRYPTION_KEY` existente no arquivo `<caminho-do-banco>.notifications`, junto ao SQLite no mesmo volume persistente (no Docker: `/data/scheduler.db.notifications`). Inclua esse arquivo nos backups e preserve a chave. Não há alteração do esquema SQLite. Novas instalações começam com avisos desativados.
+
+O envio usa a API HTTP do Amodomio com timeout de 10 segundos e sem redirecionamentos. HTTP `202` significa solicitação aceita, sem confirmação de entrega. Não há fila persistente nem reenvio automático de alertas; reinício/crash pode perder um aviso pendente.

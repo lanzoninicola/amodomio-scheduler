@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {spawn,execFile} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {mkdtemp,rm,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {promisify} from 'node:util';
@@ -18,8 +18,15 @@ test('API e scheduler com SQLite persistente e endpoint local', {timeout:90000},
   const databaseUrl='file:'+join(directory,'scheduler.db');
   const key='ab'.repeat(32);
   const baseEnv={...process.env,NODE_ENV:'test',DATABASE_URL:databaseUrl,ADMIN_USERNAME:'admin',ADMIN_PASSWORD:'review-only-password',ENCRYPTION_KEY:key,DEFAULT_TIMEZONE:'America/Sao_Paulo',EXECUTION_RETENTION_DAYS:'1',ALLOW_PRIVATE_HOSTS:'127.0.0.1',HOST:'127.0.0.1',TRUST_PROXY:'0'};
-  let count=0;
-  const target=createServer((req,res)=>{
+  let count=0;const notifications:{phone:string;message:string}[]=[];let providerFails=false;
+  const target=createServer(async(req,res)=>{
+    if(req.url==='/api/messages/text'){
+      assert.equal(req.headers['x-api-key'],'notification-fixture-key');
+      const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(Buffer.from(chunk));
+      notifications.push(JSON.parse(Buffer.concat(chunks).toString()));
+      res.writeHead(providerFails?500:202);res.end(JSON.stringify({secret:'provider-secret'}));return;
+    }
+    if(req.url==='/fail'){res.writeHead(503);res.end('secret-response');return;}
     if(req.url==='/retry'){count++;res.writeHead(count===1?503:200);res.end('retry');}
     else if(req.url==='/slow'){setTimeout(()=>res.end('slow'),2000);}
     else if(req.url==='/redirect'){res.writeHead(302,{Location:'http://169.254.169.254/latest/meta-data/'});res.end();}
@@ -36,7 +43,7 @@ test('API e scheduler com SQLite persistente e endpoint local', {timeout:90000},
   await exec(process.execPath,['scripts/migrate.mjs'],{env:baseEnv});
   const db=new PrismaClient({datasourceUrl:databaseUrl});
   let child:ReturnType<typeof spawn>|undefined;let logs='';let cookie='';
-  async function start(){child=spawn(process.execPath,['--import','tsx','server/src/index.ts'],{env:{...baseEnv,PORT:String(port),PUBLIC_ORIGIN:origin},stdio:['ignore','pipe','pipe']});child.stdout?.on('data',d=>logs+=d.toString());child.stderr?.on('data',d=>logs+=d.toString());await until(async()=>{try{return (await fetch(origin+'/ready')).status;}catch{return 0;}},s=>s===200,15000);}
+  async function start(){child=spawn(process.execPath,['--import','tsx','server/src/index.ts'],{env:{...baseEnv,PORT:String(port),PUBLIC_ORIGIN:origin,AMODOMIO_WHATSAPP_URL:endpoint+'/api/messages/text',AMODOMIO_API_KEY:'notification-fixture-key',SCHEDULER_AUTH_WHATSAPP_PHONE:''},stdio:['ignore','pipe','pipe']});child.stdout?.on('data',d=>logs+=d.toString());child.stderr?.on('data',d=>logs+=d.toString());await until(async()=>{try{return (await fetch(origin+'/ready')).status;}catch{return 0;}},s=>s===200,15000);}
   async function stop(signal:NodeJS.Signals='SIGTERM'){if(child&&child.exitCode===null){const exited=once(child,'exit');child.kill(signal);await exited;}}
   async function request(path:string,method='GET',body?:unknown,extra:Record<string,string>={}){const res=await fetch(origin+'/api'+path,{method,headers:{Origin:origin,Cookie:cookie,...(body===undefined?{}:{'Content-Type':'application/json'}),...extra},body:body===undefined?undefined:JSON.stringify(body)});return {res,data:await res.json()};}
   async function login(password=baseEnv.ADMIN_PASSWORD){const result=await request('/login','POST',{username:'admin',password});if(result.res.ok)cookie=result.res.headers.get('set-cookie')!.split(';')[0];return result;}
@@ -47,6 +54,8 @@ test('API e scheduler com SQLite persistente e endpoint local', {timeout:90000},
     await start();
     await t.test('autenticação, cookie, proteção de rotas e CSRF',async()=>{
       assert.equal((await request('/jobs')).res.status,401);
+      assert.equal((await request('/settings/notifications')).res.status,401);
+      assert.equal((await request('/settings/notifications','PUT',{enabled:false,phone:''})).res.status,401);
       assert.equal((await request('/jobs/missing/headers/reveal','POST')).res.status,401);
       assert.equal((await login('incorrect')).res.status,401);
       const result=await login();assert.equal(result.res.status,200);assert.match(result.res.headers.get('set-cookie')!,/HttpOnly/);assert.match(result.res.headers.get('set-cookie')!,/SameSite=Strict/);
@@ -54,6 +63,28 @@ test('API e scheduler com SQLite persistente e endpoint local', {timeout:90000},
       assert.equal((await fetch(origin+'/health')).status,200);
       assert.equal((await request('/jobs','POST',{...config(),headers:[{key:'Host',value:'evil'}]})).res.status,400);
       assert.equal((await fetch(origin+'/api/jobs',{method:'POST',headers:{Origin:origin,Cookie:cookie,'Content-Type':'application/json'},body:'{'})).status,400);
+    });
+    await t.test('alertas: configuração autenticada, validação e falha após retries',async()=>{
+      assert.deepEqual((await request('/settings/notifications')).data,{enabled:false,phone:'',providerConfigured:true});
+      assert.equal((await request('/settings/notifications','PUT',{enabled:true,phone:''})).res.status,400);
+      assert.equal((await request('/settings/notifications','PUT',{enabled:true,phone:'+invalid'})).res.status,400);
+      assert.equal((await request('/settings/notifications','PUT',{enabled:true,phone:'19999999999'},{Origin:'https://evil.example'})).res.status,403);
+      const disabled=await create('/fail');await request('/jobs/'+disabled.id+'/run','POST');await completed(disabled.id,'http_error');await sleep(150);assert.equal(notifications.length,0);
+      assert.equal((await request('/settings/notifications','PUT',{enabled:true,phone:'19999999999'})).res.status,200);
+      assert.ok(!(await readFile(join(directory,'scheduler.db.notifications'),'utf8')).includes('19999999999'));
+      const failed=await create('/fail',{retries:1,retryDelaySeconds:1});await request('/jobs/'+failed.id+'/run','POST');
+      await until(async()=>notifications.length,n=>n===1);
+      assert.equal(notifications[0].phone,'19999999999');assert.match(notifications[0].message,/Tentativas: 2/);assert.match(notifications[0].message,/HTTP: 503/);assert.ok(notifications[0].message.includes(failed.id));assert.ok(!notifications[0].message.includes('secret-response'));
+      const recovered=await create('/retry',{retries:1,retryDelaySeconds:1});count=0;await request('/jobs/'+recovered.id+'/run','POST');await completed(recovered.id,'success');await sleep(150);assert.equal(notifications.length,1);
+      const timeout=await create('/slow',{timeoutSeconds:1});await request('/jobs/'+timeout.id+'/run','POST');await until(async()=>notifications.length,n=>n===2);assert.match(notifications[1].message,/timeout/);
+      const connection=await create('/ok',{url:'http://169.254.169.254/'});await request('/jobs/'+connection.id+'/run','POST');await until(async()=>notifications.length,n=>n===3);assert.match(notifications[2].message,/connection_error/);
+      providerFails=true;
+      const rejected=await create('/fail');await request('/jobs/'+rejected.id+'/run','POST');await until(async()=>notifications.length,n=>n===4);await until(async()=>(await request('/jobs')).data.find((x:any)=>x.id===rejected.id).running,v=>v===false);assert.equal((await completed(rejected.id))[0].status,'http_error');providerFails=false;
+      await stop();await start();assert.equal((await request('/settings/notifications')).data.phone,'19999999999');
+      const scheduled=await create('/fail',{enabled:true,schedule:{type:'once',at:new Date(Date.now()+1600).toISOString()}});await completed(scheduled.id,'http_error');await until(async()=>notifications.length,n=>n===5);
+      await request('/settings/notifications','PUT',{enabled:false,phone:'19999999999'});
+      const muted=await create('/fail');await request('/jobs/'+muted.id+'/run','POST');await completed(muted.id);await sleep(150);assert.equal(notifications.length,5);
+      assert.ok(!logs.includes('notification-fixture-key'));assert.ok(!logs.includes('provider-secret'));assert.ok(!logs.includes('19999999999'));
     });
     const job=await create('/ok?access_token=url-secret',{headers:[{key:'Authorization',value:'Bearer header-secret'}],query:[{key:'key',value:'query-secret'}]});
     await t.test('mascaramento, edição, duplicação e criptografia persistida',async()=>{

@@ -22,7 +22,7 @@ export function validateWhatsAppUrl(value:string,allowLocalHttp=false){
   return url;
 }
 
-export function createWhatsAppTransport(options:{url:string;apiKey:string;phone:string;allowHosts:string[];allowLocalHttp?:boolean}):WhatsAppTransport {
+export function createWhatsAppTransport(options:{url:string;apiKey:string;phone:string;allowHosts:string[];allowLocalHttp?:boolean;message?:(value:string)=>string}):WhatsAppTransport {
   const endpoint=validateWhatsAppUrl(options.url,options.allowLocalHttp);
   async function request(url:URL,method:'POST'|'GET',body?:unknown){
     const config=jobSchema.parse({name:'WhatsApp authentication',url:url.toString(),method,
@@ -37,7 +37,7 @@ export function createWhatsAppTransport(options:{url:string;apiKey:string;phone:
   }
   return {
     async send(code){
-      const response=await request(endpoint,'POST',{phone:options.phone,message:`Seu código de acesso ao Scheduler é: ${code}`});
+      const response=await request(endpoint,'POST',{phone:options.phone,message:options.message?options.message(code):`Seu código de acesso ao Scheduler é: ${code}`});
       if(response.status!==202)throw new Error('Solicitação de envio recusada.');
       // An accepted request remains usable even if optional tracking metadata is unavailable.
       try{const data=JSON.parse(response.body);return {trackingId:typeof data?.trackingId==='string'?data.trackingId.slice(0,200):undefined,statusUrl:trackingUrl(data?.statusUrl)};}catch{return {};}
